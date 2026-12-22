@@ -1,0 +1,96 @@
+name: Build RISCV64 wheels
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+    tags:
+      - "**"
+  pull_request:
+    branches:
+      - "**"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build_wheels:
+    name: RISCV64 Python Wheels on RISCV64 Ubuntu
+    runs-on: ubuntu-24.04-riscv
+
+    steps:
+      - uses: Chia-Network/actions/clean-workspace@main
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Install Python 3.12
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+          mirror: https://raw.githubusercontent.com/riseproject-dev/python-versions/main
+
+      - name: Build Python wheels
+        run: |
+          docker run --rm \
+            -v ${{ github.workspace }}:/ws --workdir=/ws \
+            quay.io/pypa/manylinux_2_39_riscv64 \
+            bash -exc '\
+              dnf -y install openssl-devel pkgconf-pkg-config && \
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none && \
+              source "$HOME/.cargo/env" && \
+              rustup show active-toolchain && \
+              export PATH=/opt/python/cp312-cp312/bin/:$PATH && \
+              /opt/python/cp312-cp312/bin/python -m venv /venv && \
+              . /venv/bin/activate && \
+              pip install --upgrade pip && \
+              pip install maturin==1.12.3 && \
+              CC=gcc maturin build -m wheel/Cargo.toml --release --strip --manylinux 2_39 --features=openssl \
+            '
+
+      - name: Install clvm_rs wheel
+        run: |
+          python -m venv venv
+          . ./venv/bin/activate
+          python -m pip install --upgrade pip
+          python -m pip install --no-index --no-deps --find-links target/wheels/ clvm_rs
+
+      - name: Install test dependencies
+        run: |
+          . ./venv/bin/activate
+          python -m pip install pytest
+
+      - name: Run tests from wheel
+        run: |
+          . ./venv/bin/activate
+          cd wheel/python
+          pytest --import-mode append tests
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheels
+          path: target/wheels/
+
+  publish:
+    name: Publish to PyPI
+    runs-on: ubuntu-latest
+    needs: build_wheels
+    if: startsWith(github.event.ref, 'refs/tags')
+
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: wheels
+          path: target/wheels/
+
+      - name: publish (PyPi)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: target/wheels/
+          skip-existing: true
